@@ -1,0 +1,165 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/mycast
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.5.2' apply false
+            id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application'
+            id 'org.jetbrains.kotlin.android'
+          }
+          android {
+            namespace 'com.example.mycast'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.example.mycast'
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+            implementation 'androidx.appcompat:appcompat:1.7.0'
+            implementation 'androidx.mediarouter:mediarouter:1.7.0'
+            implementation 'com.google.android.gms:play-services-cast-framework:21.5.0'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="My Cast" android:usesCleartextTraffic="true"
+                android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+              <meta-data
+                  android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+                  android:value="com.example.mycast.CastOptions_"/>
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/example/mycast/MainActivity.kt <<'EOF'
+          package com.example.mycast
+
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.os.Bundle
+          import android.webkit.*
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.mediarouter.app.MediaRouteButton
+          import com.google.android.gms.cast.*
+          import com.google.android.gms.cast.framework.*
+
+          class CastOptions_ : OptionsProvider {
+            override fun getCastOptions(context: Context): CastOptions =
+              CastOptions.Builder()
+                .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+                .build()
+            override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null
+          }
+
+          class MainActivity : AppCompatActivity() {
+            private val videos = LinkedHashSet<String>()
+            private lateinit var web: WebView
+
+            override fun onCreate(state: Bundle?) {
+              super.onCreate(state)
+              val cast = CastContext.getSharedInstance(this)
+              val address = EditText(this).apply { hint = "Website address"; setSingleLine() }
+              val go = Button(this).apply { text = "Go" }
+              val route = MediaRouteButton(this)
+              CastButtonFactory.setUpMediaRouteButton(applicationContext, route)
+              val play = Button(this).apply { text = "Videos found: play on TV" }
+              web = WebView(this)
+              web.settings.javaScriptEnabled = true
+              web.settings.domStorageEnabled = true
+              web.webViewClient = object : WebViewClient() {
+                override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
+                  videos.clear()
+                  address.setText(url)
+                }
+                override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                  val path = r.url.path?.lowercase() ?: ""
+                  if (path.endsWith(".mp4") || path.endsWith(".m3u8")) {
+                    val url = r.url.toString()
+                    runOnUiThread { videos.add(url) }
+                  }
+                  return null
+                }
+              }
+              go.setOnClickListener {
+                val t = address.text.toString().trim()
+                web.loadUrl(if (t.startsWith("http")) t else "https://$t")
+              }
+              play.setOnClickListener {
+                val client = cast.sessionManager.currentCastSession?.remoteMediaClient
+                val list = videos.toTypedArray()
+                if (client == null) toast("Tap the cast icon and pick your TV first")
+                else if (list.isEmpty()) toast("No video found yet. Press play on the page.")
+                else AlertDialog.Builder(this).setItems(list) { _, i ->
+                  val type = if (list[i].contains(".m3u8")) "application/x-mpegURL" else "video/mp4"
+                  val media = MediaInfo.Builder(list[i])
+                    .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                    .setContentType(type).build()
+                  client.load(MediaLoadRequestData.Builder().setMediaInfo(media).build())
+                }.show()
+              }
+              val bar = LinearLayout(this)
+              bar.addView(address, LinearLayout.LayoutParams(0, -2, 1f))
+              bar.addView(go)
+              bar.addView(route)
+              val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+              root.addView(bar)
+              root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+              root.addView(play)
+              setContentView(root)
+              web.loadUrl("https://www.google.com")
+            }
+
+            private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() {
+              if (web.canGoBack()) web.goBack() else super.onBackPressed()
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-cast-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
