@@ -112,6 +112,11 @@ jobs:
                   videos.clear()
                   address.setText(url)
                 }
+                override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                  val from = android.net.Uri.parse(v.url ?: "").host ?: ""
+                  val to = r.url.host ?: ""
+                  return r.isForMainFrame && !from.contains("google.") && to != from
+                }
                 override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                   val path = r.url.path?.lowercase() ?: ""
                   if (path.endsWith(".mp4") || path.endsWith(".m3u8")) {
